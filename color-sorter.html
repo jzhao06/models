@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Color Sorter 3D Model</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden}
+#v{position:fixed;inset:0;width:100%;height:100%;display:block;cursor:grab;touch-action:pan-y;background:linear-gradient(160deg,#ffffff 25%,#dfe3ec)}
+#m{position:fixed;left:0;right:0;bottom:10px;text-align:center;font:13px Arial,sans-serif;color:#555;pointer-events:none}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/"}}</script>
+</head>
+<body>
+<canvas id="v" role="img" aria-label="Interactive 3D model of the automated color sorter"></canvas>
+<div id="m">Loading 3D model...</div>
+<script type="module">
+import * as THREE from 'three';
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js';
+
+// ---- Settings you can change ----
+const MODEL = 'https://jzhao06.github.io/models/color-sorter.glb';
+const EDGE_COLOR = 0x1a1a1a;
+const SPIN_SPEED = 1.2;      // 0 = no spinning
+const BRIGHTNESS = 1.0;
+const COLOR_DEPTH = 0.6;     // lower = darker, richer colors
+// ---------------------------------
+
+const view = document.getElementById('v'), msg = document.getElementById('m');
+const ctx = view.getContext('2d');
+const gl = new THREE.WebGLRenderer({antialias:true, alpha:true, preserveDrawingBuffer:true});
+gl.toneMapping = THREE.NeutralToneMapping;
+gl.toneMappingExposure = BRIGHTNESS;
+gl.shadowMap.enabled = true;
+gl.shadowMap.type = THREE.PCFSoftShadowMap;
+
+const scene = new THREE.Scene();
+scene.environment = new THREE.PMREMGenerator(gl).fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.45;
+const cam = new THREE.PerspectiveCamera(28, 1, 0.01, 50);
+const ctl = new OrbitControls(cam, view);
+ctl.enableZoom = false; ctl.enablePan = false; ctl.enableDamping = true;
+ctl.maxPolarAngle = 1.5; ctl.autoRotate = SPIN_SPEED > 0; ctl.autoRotateSpeed = SPIN_SPEED;
+view.style.touchAction = 'pan-y';
+ctl.addEventListener('start', () => { ctl.autoRotate = false; view.style.cursor = 'grabbing'; });
+ctl.addEventListener('end', () => { view.style.cursor = 'grab'; });
+
+let radius = 1, ready = false;
+function resize() {
+  const w = view.clientWidth, h = view.clientHeight, d = Math.min(devicePixelRatio || 1, 2);
+  if (!w || !h) return;
+  gl.setPixelRatio(d); gl.setSize(w, h, false);
+  view.width = gl.domElement.width; view.height = gl.domElement.height;
+  cam.aspect = w / h; cam.updateProjectionMatrix();
+  if (ready) {
+    const f = Math.tan(cam.fov * Math.PI / 360) * Math.min(1, cam.aspect);
+    cam.position.sub(ctl.target).setLength(radius * 0.98 / f).add(ctl.target);
+  }
+}
+addEventListener('resize', resize);
+
+new GLTFLoader().load(MODEL, g => {
+  const root = new THREE.Group(); root.add(g.scene);
+  const box = new THREE.Box3().setFromObject(g.scene), c = box.getCenter(new THREE.Vector3());
+  g.scene.position.set(-c.x, -box.min.y, -c.z);
+  const size = box.getSize(new THREE.Vector3()); radius = size.length() / 2;
+  const line = new THREE.LineBasicMaterial({color: EDGE_COLOR});
+  const done = new Set(), meshes = []; g.scene.traverse(o => { if (o.isMesh) meshes.push(o); });
+  for (const o of meshes) {
+    o.castShadow = o.receiveShadow = true;
+    const m = o.material; m.roughness = 0.6; m.metalness = 0;
+    if (!done.has(m)) { done.add(m); m.color.lerp(new THREE.Color().setScalar((m.color.r + m.color.g + m.color.b) / 3), 0.22).multiplyScalar(COLOR_DEPTH); }
+    m.polygonOffset = true; m.polygonOffsetFactor = 1; m.polygonOffsetUnits = 1;
+    o.add(new THREE.LineSegments(new THREE.EdgesGeometry(o.geometry, 28), line));
+  }
+  scene.add(root);
+
+  // Faint floor reflection
+  const mirror = root.clone(); mirror.scale.y = -1;
+  mirror.traverse(o => { o.castShadow = false; });
+  scene.add(mirror);
+  const floor = new THREE.Mesh(new THREE.CircleGeometry(radius * 30, 48),
+    new THREE.MeshBasicMaterial({color: 0xf6f7fa, transparent: true, opacity: 0.86, toneMapped: false}));
+  floor.rotation.x = -Math.PI / 2; floor.position.y = -radius * 0.002; scene.add(floor);
+  const shade = new THREE.Mesh(new THREE.CircleGeometry(radius * 6, 48), new THREE.ShadowMaterial({opacity: 0.16}));
+  shade.rotation.x = -Math.PI / 2; shade.receiveShadow = true; scene.add(shade);
+
+  const sun = new THREE.DirectionalLight(0xffffff, 1.9), r = radius * 1.6;
+  sun.position.set(radius * 2, radius * 4, radius * 2.5); sun.castShadow = true;
+  sun.shadow.mapSize.set(2048, 2048); sun.shadow.radius = 6; sun.shadow.bias = -0.0005; sun.shadow.normalBias = radius * 0.004;
+  Object.assign(sun.shadow.camera, {left:-r, right:r, top:r, bottom:-r, near:radius*0.5, far:radius*9});
+  scene.add(sun, new THREE.HemisphereLight(0xffffff, 0xc9ced8, 0.7));
+
+  ctl.target.set(0, size.y * 0.42, 0);
+  cam.position.set(0.75, 0.62, 1).add(ctl.target);
+  cam.near = radius * 0.05; cam.far = radius * 60;
+  ready = true; resize(); msg.textContent = 'Drag to rotate';
+}, undefined, () => { msg.textContent = 'The 3D model could not be loaded.'; });
+
+resize();
+(function draw() {
+  requestAnimationFrame(draw);
+  if (!ready) return;
+  if (view.clientWidth * gl.getPixelRatio() !== view.width && Math.abs(view.clientWidth * gl.getPixelRatio() - view.width) > 2) resize();
+  ctl.update(); gl.render(scene, cam);
+  ctx.clearRect(0, 0, view.width, view.height);
+  ctx.drawImage(gl.domElement, 0, 0);
+})();
+</script>
+</body>
+</html>
