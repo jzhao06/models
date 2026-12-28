@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Color Sorter 3D Model</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden}
+#v{position:fixed;inset:0;width:100%;height:100%;display:block;cursor:grab;touch-action:pan-y;background:linear-gradient(160deg,#ffffff 25%,#dfe3ec)}
+#m{position:fixed;left:0;right:0;bottom:10px;text-align:center;font:13px Arial,sans-serif;color:#555;pointer-events:none}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/"}}</script>
+</head>
+<body>
+<canvas id="v" role="img" aria-label="Interactive 3D model of the automated color sorter"></canvas>
+<div id="m">Loading 3D model...</div>
+<script type="module">
+import * as THREE from 'three';
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+
+// ---- Settings you can change ----
+const MODEL = 'https://jzhao06.github.io/models/color-sorter-light.glb';
+const EDGE_COLOR = 0x1a1a1a;
+const SPIN_SPEED = 1.2;      // 0 = no spinning
+const BRIGHTNESS = 1.0;
+const COLOR_DEPTH = 0.8;     // lower = darker, richer colors
+// ---------------------------------
+
+const view = document.getElementById('v'), msg = document.getElementById('m');
+const ctx = view.getContext('2d');
+const gl = new THREE.WebGLRenderer({antialias: true, alpha: true, powerPreference: 'high-performance'});
+gl.shadowMap.enabled = true;
+
+const scene = new THREE.Scene();
+const cam = new THREE.PerspectiveCamera(28, 1, 0.01, 50);
+const ctl = new OrbitControls(cam, view);
+ctl.enableZoom = false; ctl.enablePan = false; ctl.enableDamping = true;
+ctl.maxPolarAngle = 1.5; ctl.autoRotate = SPIN_SPEED > 0; ctl.autoRotateSpeed = SPIN_SPEED;
+view.style.touchAction = 'pan-y';
+ctl.addEventListener('start', () => { ctl.autoRotate = false; view.style.cursor = 'grabbing'; });
+ctl.addEventListener('end', () => { view.style.cursor = 'grab'; });
+
+let radius = 1, ready = false, dirty = true, visible = true;
+let quality = Math.min(devicePixelRatio || 1, 1.5);
+ctl.addEventListener('change', () => { dirty = true; });
+new IntersectionObserver(e => { visible = e[e.length - 1].isIntersecting; dirty = true; last = 0; }).observe(view);
+
+function resize() {
+  const w = view.clientWidth, h = view.clientHeight;
+  if (!w || !h) return;
+  gl.setPixelRatio(quality); gl.setSize(w, h, false);
+  view.width = gl.domElement.width; view.height = gl.domElement.height;
+  cam.aspect = w / h; cam.updateProjectionMatrix();
+  if (ready) {
+    const f = Math.tan(cam.fov * Math.PI / 360) * Math.min(1, cam.aspect);
+    cam.position.sub(ctl.target).setLength(radius * 0.98 / f).add(ctl.target);
+  }
+  dirty = true;
+}
+new ResizeObserver(resize).observe(view);
+
+new GLTFLoader().load(MODEL, g => {
+  let solid, edges;
+  g.scene.updateMatrixWorld(true);
+  g.scene.traverse(o => { if (o.isLineSegments) edges = o; else if (o.isMesh) solid = o; });
+  const box = new THREE.Box3().setFromObject(solid), c = box.getCenter(new THREE.Vector3());
+  const size = box.getSize(new THREE.Vector3()); radius = size.length() / 2;
+  g.scene.position.set(-c.x, -box.min.y, -c.z);
+  const k = COLOR_DEPTH;
+  const paint = new THREE.MeshLambertMaterial({vertexColors: true, color: new THREE.Color(k, k, k), polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1});
+  paint.onBeforeCompile = s => { s.fragmentShader = s.fragmentShader.replace('#include <color_fragment>', '#include <color_fragment>\n diffuseColor.rgb = mix(diffuseColor.rgb, vec3(dot(diffuseColor.rgb, vec3(0.333))), 0.22);'); };
+  solid.material = paint; solid.castShadow = solid.receiveShadow = true;
+  edges.material = new THREE.LineBasicMaterial({color: EDGE_COLOR});
+  const root = new THREE.Group(); root.add(g.scene); scene.add(root);
+
+  // Faint floor reflection
+  const mirror = root.clone(); mirror.scale.y = -1;
+  mirror.traverse(o => { o.castShadow = o.receiveShadow = false; if (o.isLineSegments) o.visible = false; });
+  scene.add(mirror);
+  const floor = new THREE.Mesh(new THREE.CircleGeometry(radius * 30, 32), new THREE.MeshBasicMaterial({color: 0xf6f7fa, transparent: true, opacity: 0.86}));
+  floor.rotation.x = -Math.PI / 2; floor.position.y = -radius * 0.002; scene.add(floor);
+  const shade = new THREE.Mesh(new THREE.CircleGeometry(radius * 3, 32), new THREE.ShadowMaterial({opacity: 0.14}));
+  shade.rotation.x = -Math.PI / 2; shade.receiveShadow = true; scene.add(shade);
+
+  const sun = new THREE.DirectionalLight(0xffffff, 2.1 * BRIGHTNESS), r = radius * 1.6;
+  sun.position.set(radius * 2, radius * 4, radius * 2.5); sun.castShadow = true;
+  sun.shadow.mapSize.set(1024, 1024); sun.shadow.bias = -0.0005; sun.shadow.normalBias = radius * 0.006;
+  Object.assign(sun.shadow.camera, {left: -r, right: r, top: r, bottom: -r, near: radius * 0.5, far: radius * 9});
+  const fill = new THREE.DirectionalLight(0xffffff, 0.7 * BRIGHTNESS); fill.position.set(-3, 1.2, 2);
+  scene.add(sun, fill, new THREE.HemisphereLight(0xffffff, 0xaab0bc, 1.7 * BRIGHTNESS));
+
+  ctl.target.set(0, size.y * 0.42, 0);
+  cam.position.set(0.75, 0.62, 1).add(ctl.target);
+  cam.near = radius * 0.05; cam.far = radius * 60;
+  ready = true; resize();
+  gl.shadowMap.autoUpdate = false; gl.shadowMap.needsUpdate = true;   // shadows are drawn once
+  msg.textContent = 'Drag to rotate';
+}, undefined, () => { msg.textContent = 'The 3D model could not be loaded.'; });
+
+// Draws only when something moves, and lowers the resolution on slow computers
+let last = 0, slow = 0, n = 0;
+function draw(now) {
+  requestAnimationFrame(draw);
+  if (!ready || !visible || document.hidden) { last = 0; return; }
+  const dt = last ? Math.min((now - last) / 1000, 0.1) : 0.016;
+  if (last) { slow += now - last; if (++n === 40) {
+    if (slow / n > 34 && quality > 0.75) { quality = Math.max(0.75, quality * 0.75); resize(); }
+    slow = n = 0; } }
+  last = now;
+  ctl.update(dt);
+  if (!dirty) return;
+  dirty = false;
+  gl.render(scene, cam);
+  ctx.clearRect(0, 0, view.width, view.height);
+  ctx.drawImage(gl.domElement, 0, 0);
+}
+requestAnimationFrame(draw);
+</script>
+</body>
+</html>
